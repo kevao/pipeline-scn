@@ -1,0 +1,9 @@
+# A stack deve ser chamada "web-scn" no Portainer
+
+services:
+  web:
+    image: localhost:5000/kevao/web-scn:latest
+    container_name: web-scn
+    restart: unless-stopped
+    ports:
+      - "6606:80"

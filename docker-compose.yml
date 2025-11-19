@@ -1,0 +1,96 @@
+services:
+  gitea:
+    image: gitea/gitea:latest
+    container_name: gitea-scn
+    env_file: .env
+    environment:
+      - USER_UID=${GITEA_USER_UID}
+      - USER_GID=${GITEA_USER_GID}
+      - GITEA__database__DB_TYPE=${GITEA_DB_TYPE}
+      - GITEA__database__HOST=${GITEA_DB_HOST}
+      - GITEA__database__NAME=${GITEA_DB_NAME}
+      - GITEA__database__USER=${GITEA_DB_USER}
+      - GITEA__database__PASSWD=${GITEA_DB_PASS}
+    restart: unless-stopped
+    ports:
+      - "6600:3000"
+      - "6622:22"
+    volumes:
+      - gitea_data:/data
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+    networks:
+      - scn-network
+    depends_on:
+      - postgres
+
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: portainer-scn
+    restart: unless-stopped
+    ports:
+      - "6690:9000"
+      - "6443:9443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
+    networks:
+      - scn-network
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: postgres-scn
+    env_file: .env
+    ports:
+      - "6543:5432"
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - scn-network
+
+  runner:
+    build:
+      context: .
+      dockerfile: ./runner/Dockerfile
+    container_name: runner-scn
+    env_file: .env
+    environment:
+      - GITEA_INSTANCE_URL=${RUNNER_INSTANCE_URL}
+      - GITEA_RUNNER_REGISTRATION_TOKEN=${RUNNER_REGISTRATION_TOKEN}
+      - GITEA_RUNNER_NAME=${RUNNER_NAME}
+      - GITEA_RUNNER_LABELS=${RUNNER_LABELS}
+      - CONFIG_FILE=/config.yaml
+    volumes:
+      - ./runner/config.yaml:/config.yaml
+      - runner_data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+    networks:
+      - scn-network
+
+  registry:
+    image: registry:2
+    container_name: registry-scn
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    volumes:
+      - registry_data:/var/lib/registry
+    networks:
+      - scn-network
+
+volumes:
+  gitea_data:
+  portainer_data:
+  postgres_data:
+  runner_data:
+  registry_data:
+
+networks:
+  scn-network:
+    driver: bridge

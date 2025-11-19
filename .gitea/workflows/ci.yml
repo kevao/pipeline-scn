@@ -1,0 +1,103 @@
+name: Build e Deploy
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: scn-runner
+
+    steps:
+      - name: Fazer checkout do código
+        uses: actions/checkout@v3
+
+      - name: Construir imagem Docker
+        run: |
+          docker build -t ${REGISTRY_URL}/${IMAGE_NAME}:${GITHUB_SHA} .
+          docker tag ${REGISTRY_URL}/${IMAGE_NAME}:${GITHUB_SHA} ${REGISTRY_URL}/${IMAGE_NAME}:latest
+
+      - name: Enviar imagem para o registry
+        run: |
+          docker push ${REGISTRY_URL}/${IMAGE_NAME}:${GITHUB_SHA}
+          docker push ${REGISTRY_URL}/${IMAGE_NAME}:latest
+
+      - name: Obter ID da stack no Portainer
+        id: obter_stack
+        run: |
+          STACK_ID=$(curl -s -H "X-API-Key: ${PORTAINER_API_KEY}" "${PORTAINER_API_URL}/stacks" | \
+          jq -r '.[] | select(.Name=="web-scn") | .Id')
+          
+          if [ -z "${STACK_ID}" ] || [ "${STACK_ID}" = "null" ]; then
+            echo "ERROR: stack 'web-scn' not found via Portainer API (${PORTAINER_API_URL}/stacks)" >&2
+            exit 1
+          fi
+          echo "stack_id=$STACK_ID" >> $GITHUB_OUTPUT
+
+      - name: Obter ID do endpoint no Portainer
+        id: obter_endpoint
+        run: |
+          ENDPOINT_ID=$(curl -s -H "X-API-Key: ${PORTAINER_API_KEY}" "${PORTAINER_API_URL}/endpoints" | \
+          jq -r '.[] | select(.Name=="local") | .Id')
+          
+          if [ -z "${ENDPOINT_ID}" ] || [ "${ENDPOINT_ID}" = "null" ]; then
+            echo "ERROR: endpoint 'local' not found via Portainer API (${PORTAINER_API_URL}/endpoints)" >&2
+            exit 1
+          fi
+          echo "endpoint_id=$ENDPOINT_ID" >> $GITHUB_OUTPUT
+
+      - name: Baixar configuração atual da stack (stack.yml)
+        run: |
+          # Use the /file endpoint to get the raw compose file for the stack
+          curl -s -H "X-API-Key: ${PORTAINER_API_KEY}" \
+            "${PORTAINER_API_URL}/stacks/${{ steps.obter_stack.outputs.stack_id }}/file?endpointId=${{ steps.obter_endpoint.outputs.endpoint_id }}" \
+            > stack.yml
+
+          # stack.yml downloaded (raw compose or JSON wrapper). file length:
+          wc -c stack.yml || true
+
+      - name: Verificar stack.yml
+        run: |
+          if [ ! -s stack.yml ]; then
+            echo "ERRO: stack.yml está vazio ou não existe"
+            exit 1
+          fi
+
+      - name: Atualizar stack no Portainer
+        run: |
+          set -euo pipefail
+          STACK_ID=${{ steps.obter_stack.outputs.stack_id }}
+          ENDPOINT_ID=${{ steps.obter_endpoint.outputs.endpoint_id }}
+          NEW_IMAGE="${REGISTRY_URL}/${IMAGE_NAME}:${GITHUB_SHA}"
+
+          # If the downloaded file is JSON with StackFileContent, extract the YAML
+          if jq -e . stack.yml >/dev/null 2>&1; then
+            jq -r '.StackFileContent' stack.yml > stack_raw.yml
+          else
+            cp stack.yml stack_raw.yml
+          fi
+
+          # Replace image references and write new_stack.yml
+          sed -E "s|(image:[[:space:]]*)([^[:space:]]*${IMAGE_NAME}(:[^[:space:]]*)?)|\1${NEW_IMAGE}|g" stack_raw.yml > new_stack.yml
+
+          # Build JSON payload reading the (possibly multi-line) compose from file
+          PAYLOAD=$(jq -n --rawfile c new_stack.yml '{StackFileContent: $c, PullImage: true}')
+
+          # Send request and capture body + HTTP status
+          response=$(curl -sS -w "\n%{http_code}" -X PUT "${PORTAINER_API_URL}/stacks/${STACK_ID}?endpointId=${ENDPOINT_ID}" \
+            -H "X-API-Key: ${PORTAINER_API_KEY}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD") || true
+
+          http_status=$(echo "$response" | tail -n1)
+          body=$(echo "$response" | sed '$d')
+
+          if echo "$http_status" | grep -qE '^2[0-9][0-9]$'; then
+            echo "Stack update request succeeded (HTTP $http_status)"
+          else
+            echo "ERROR: Stack update failed (HTTP $http_status)" >&2
+            echo "Response body:" >&2
+            echo "$body" >&2
+            exit 1
+          fi

@@ -1,0 +1,10 @@
+log:
+  level: info
+
+runner:
+  capacity: 1
+  timeout: 3h
+  fetch_timeout: 5m
+  environment: []
+  labels:
+    - scn-runner
